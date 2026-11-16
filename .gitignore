@@ -1,0 +1,21 @@
+# ============================================================================
+# .gitignore - PES 2017 CMD
+# ============================================================================
+
+# Compilados y binarios
+*.exe
+*.dll
+*.pdb
+*.obj
+*.log
+
+# Archivos de depuración y test harness compilados
+_tests/TestHarness.exe
+
+# Carpetas de entorno / IDE
+.vs/
+.idea/
+bin/
+obj/
+*.user
+*.suo
