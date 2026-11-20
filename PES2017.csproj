@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Proyecto SDK-style multiplataforma (Linux / macOS / WSL / Windows).
+    El codigo es C# 5 compatible, asi que compila sin cambios con el SDK
+    moderno de .NET 8 y con el csc del .NET Framework 4.x (ver jugar.bat).
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>PES2017_CMD</RootNamespace>
+    <AssemblyName>PES2017</AssemblyName>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+
+  <!-- El harness vive en _tests/ y tiene su propio Main: se excluye del juego. -->
+  <ItemGroup>
+    <Compile Remove="_tests/**/*.cs" />
+  </ItemGroup>
+
+</Project>

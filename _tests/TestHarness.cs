@@ -78,6 +78,14 @@ namespace PES2017_CMD
             return result;
         }
         static object NewEngine() { return Activator.CreateInstance(tEngine); }
+
+        // Motor con IA determinista (semilla): permite reproducir un fallo exacto.
+        static object NewSeededEngine(int seed)
+        {
+            object eng = Activator.CreateInstance(tEngine);
+            SetField(eng, "aiController", Activator.CreateInstance(tAI, new object[] { seed }));
+            return eng;
+        }
         static bool IsFinite(float f) { return !float.IsNaN(f) && !float.IsInfinity(f); }
         static object[] BlueOf(object e) { return (object[])GetField(e, "blueTeam"); }
         static object[] RedOf(object e) { return (object[])GetField(e, "redTeam"); }
@@ -142,11 +150,17 @@ namespace PES2017_CMD
                 TestGoalkeeperWall();
                 TestShotAccuracy();
                 TestDeadlockDetection();
+                TestFatigueAndSpin();
+                TestGoalkeeperDoesNotShoot();
+                TestCurvedShot();
+                TestCornerKicks();
+                TestAutoSwitch();
                 TestBallStuckTrace();
                 TestGoalScoring();
                 TestPenaltyShootout();
                 TestFuzzInput();
                 TestPerformance();
+                TestTerminalRenderer();
             }
             catch (Exception ex)
             {
@@ -597,7 +611,7 @@ namespace PES2017_CMD
         {
             Section("T11  Analitica de partido (posesion, zonas, disparos, atajadas)");
             int diff = 3; // Leyenda
-            object eng = NewEngine();
+            object eng = NewSeededEngine(5100);
             SetField(eng, "selectedHomeIndex", 0);
             SetField(eng, "selectedAwayIndex", 1);
             SetField(eng, "selectedDifficultyIndex", diff);
@@ -669,7 +683,7 @@ namespace PES2017_CMD
                 {
                     if (st == "ThrowInReset") throwIns++;
                     else if (st == "GoalKickReset") goalKicks++;
-                    else if (st == "GoalCelebration") corners++;
+                    else if (st == "CornerReset") corners++;
                     prevState = st;
                 }
                 prevControlled = ctrl;
@@ -693,6 +707,7 @@ namespace PES2017_CMD
             Console.WriteLine("  [INFO] balon en puerta (on target)  : " + onTarget);
             Console.WriteLine("  [INFO] atajadas de portero          : " + saves);
             Console.WriteLine("  [INFO] saques de banda / de arco    : " + throwIns + " / " + goalKicks);
+            Console.WriteLine("  [INFO] saques de esquina           : " + corners);
             Console.WriteLine("  [INFO] frames con balon atascado en esquina: " + stuckFrames + " (" + (100.0 * stuckFrames / total).ToString("F1") + "%)");
             Console.WriteLine("  [INFO] marcador final              : " + Score(eng, "homeScore") + "-" + Score(eng, "awayScore"));
 
@@ -826,7 +841,9 @@ namespace PES2017_CMD
 
             for (int diff = 0; diff < 4; diff++)
             {
-                object eng = NewEngine();
+              for (int seed = 1000; seed < 1040; seed++)
+              {
+                object eng = NewSeededEngine(seed);
                 SetField(eng, "selectedHomeIndex", 0);
                 SetField(eng, "selectedAwayIndex", 1);
                 SetField(eng, "selectedDifficultyIndex", diff);
@@ -877,7 +894,16 @@ namespace PES2017_CMD
                             if (d < nearest) nearest = d;
                         }
                         // el dueño debe estar a menos de 3.2 celdas del balon
-                        if (od > 3.3f) { mismatchFrames++; if (worstDetail.Length == 0) worstDetail = "dueño a " + od.ToString("F1") + " celdas del balon"; }
+                        if (od > 3.3f)
+                        {
+                            mismatchFrames++;
+                            if (worstDetail.Length == 0)
+                                worstDetail = "dif" + diff + ": dueño a " + od.ToString("F1") + " celdas | equipo " +
+                                             GetField(owner, "TeamId") + " rol " + GetField(owner, "Role") +
+                                             " | balon ctrl=" + GetField(ball, "IsControlled") +
+                                             " vel=" + ((float)GetField(ball, "Vx")).ToString("F2") +
+                                             " spin=" + ((float)GetField(ball, "Spin")).ToString("F2");
+                        }
                     }
 
                     float bx2 = (float)GetField(ball, "X");
@@ -893,12 +919,13 @@ namespace PES2017_CMD
                         Call(eng, "ResetToKickoff");
                     }
                 }
+              }
             }
 
             Check("T13.a Nunca hay dos dueños del balón a la vez", multiOwnerFrames == 0,
                 multiOwnerFrames + " frames con >1 dueño de " + totalFrames + (worstDetail.Length > 0 ? " | " + worstDetail : ""));
             Check("T13.b El dueño está siempre junto al balón", mismatchFrames == 0,
-                mismatchFrames + " frames con el dueño a más de 3.2 celdas");
+                mismatchFrames + " frames con el dueño a más de 3.2 celdas" + (worstDetail.Length > 0 ? " | " + worstDetail : ""));
             Check("T13.c El balón recorre la cancha de verdad", maxX - minX > 60f,
                 string.Format("recorrido en X: min={0:F1} max={1:F1} (amplitud {2:F1}) | frames con movimiento: {3}",
                     minX, maxX, maxX - minX, ballMoved));
@@ -919,7 +946,7 @@ namespace PES2017_CMD
 
             for (int diff = 0; diff < 4; diff++)
             {
-                object eng = NewEngine();
+                object eng = NewSeededEngine(2000 + diff);
                 SetField(eng, "selectedHomeIndex", 0);
                 SetField(eng, "selectedAwayIndex", 1);
                 SetField(eng, "selectedDifficultyIndex", diff);
@@ -952,14 +979,18 @@ namespace PES2017_CMD
                     if (trackingShot)
                     {
                         if (bx < minLeftX) minLeftX = bx;
-                        if (bx > minRightX) maxRightX(bx);
+                        if (bx > minRightX) minRightX = bx;
+                        // La ventana se cierra cuando alguien controla el balon
+                        // o se detiene. Antes se cerraba con CUALQUIER atajada
+                        // (incluidas las del arco contrario), asi que la medida
+                        // dependia del azar de la simulacion.
+                        if (ctrl || sp < 0.4f) trackingShot = false;
                     }
 
                     int st = (int)GetField(ai, "SaveMessageTimer");
                     if (st > 0 && lastSaveTimer == 0)
                     {
                         saves++; stopCount++; sumStopX += bx;
-                        trackingShot = false;
                     }
                     lastSaveTimer = st;
 
@@ -1136,6 +1167,463 @@ namespace PES2017_CMD
             Console.WriteLine("  [INFO] racha maxima sin movimiento: " + worstStreak + " frames (" + (worstStreak / 30.0).ToString("F1") + " s) | " + worstInfo);
             Check("T16.a Ningun partido se queda congelado", deadlockedMatches == 0,
                 deadlockedMatches + " partidos con mas de 4 s sin movimiento (max " + worstStreak + " frames)");
+        }
+
+        // =====================================================================
+        // FATIGA (la resistencia afecta al rendimiento) y EFECTO (curva).
+        // =====================================================================
+        static void TestFatigueAndSpin()
+        {
+            Section("T17  Fatiga por resistencia y efecto Magnus");
+            try
+            {
+                // --- Fatiga ---
+                object fresh = Activator.CreateInstance(tPlayer, new object[] {
+                    0, "T", 9, 1, PlayerRole.Forward, 50f, 20f,
+                    ConsoleColor.White, ConsoleColor.Black, 1.0f, 1.0f });
+                object tired = Activator.CreateInstance(tPlayer, new object[] {
+                    0, "T", 9, 1, PlayerRole.Forward, 50f, 20f,
+                    ConsoleColor.White, ConsoleColor.Black, 1.0f, 1.0f });
+                SetField(tired, "Stamina", 0f);
+
+                for (int i = 0; i < 10; i++)
+                {
+                    Call(fresh, "UpdateControlled", false, false, false, true, false);
+                    Call(tired, "UpdateControlled", false, false, false, true, false);
+                }
+                float dFresh = (float)GetField(fresh, "X") - 50f;
+                float dTired = (float)GetField(tired, "X") - 50f;
+                Check("T17.a El jugador cansado corre mas despacio", dTired < dFresh,
+                    string.Format("energía 100 -> {0:F2} celdas | energía 0 -> {1:F2} celdas", dFresh, dTired));
+
+                float fFat = (float)Call(fresh, "GetFatigueFactor");
+                float tFat = (float)Call(tired, "GetFatigueFactor");
+                Check("T17.b El factor de fatiga es correcto", fFat > 0.99f && tFat < 0.80f,
+                    string.Format("factor energía 100 = {0:F3} | energía 0 = {1:F3}", fFat, tFat));
+
+                // --- Efecto Magnus ---
+                object ball = Activator.CreateInstance(tBall, new object[] { 60f, 20f });
+                Call(ball, "Kick", 1f, 0f, 2.6f);
+                SetField(ball, "Spin", 0f);
+                for (int i = 0; i < 30; i++) Call(ball, "Update");
+                float straightY = (float)GetField(ball, "Y");
+
+                Call(ball, "Reset", 60f, 20f);
+                Call(ball, "Kick", 1f, 0f, 2.6f);
+                SetField(ball, "Spin", 1f);
+                for (int i = 0; i < 30; i++) Call(ball, "Update");
+                float curvedY = (float)GetField(ball, "Y");
+
+                Check("T17.c El efecto Magnus curva el balon", Math.Abs(curvedY - straightY) > 0.5f,
+                    string.Format("sin efecto Y={0:F2} | con efecto Y={1:F2} (desviación {2:F2} celdas)",
+                        straightY, curvedY, curvedY - straightY));
+
+                // La prediccion debe coincidir con la simulacion real (el portero
+                // tiene que anticipar la curva, no la recta).
+                Call(ball, "Reset", 60f, 20f);
+                Call(ball, "Kick", 1f, 0f, 2.6f);
+                SetField(ball, "Spin", 0.9f);
+                object[] pr = new object[] { 25, 0f, 0f };
+                CallOut(ball, "PredictPosition", pr);
+                float px = (float)pr[1], py = (float)pr[2];
+                for (int i = 0; i < 25; i++) Call(ball, "Update");
+                float rx = (float)GetField(ball, "X"), ry = (float)GetField(ball, "Y");
+                float err = (float)Math.Sqrt((px - rx) * (px - rx) + (py - ry) * (py - ry));
+                Check("T17.d La prediccion incluye el efecto", err < 0.6f,
+                    string.Format("predicho=({0:F2},{1:F2}) real=({2:F2},{3:F2}) error={4:F3}", px, py, rx, ry, err));
+
+                // El giro se disipa con la friccion
+                Call(ball, "Reset", 60f, 20f);
+                Call(ball, "Kick", 1f, 0f, 2.6f);
+                SetField(ball, "Spin", 1f);
+                for (int i = 0; i < 400; i++) Call(ball, "Update");
+                Check("T17.e El efecto se disipa con el tiempo", Math.Abs((float)GetField(ball, "Spin")) < 0.05f,
+                    "Spin final = " + ((float)GetField(ball, "Spin")).ToString("F4"));
+            }
+            catch (Exception ex)
+            {
+                Check("T17 Fatiga/Efecto", false, ex.GetType().Name + ": " + ex.Message);
+            }
+        }
+
+        // =====================================================================
+        // El portero del usuario NO debe lanzar el balon contra el arco contrario.
+        // =====================================================================
+        static void TestGoalkeeperDoesNotShoot()
+        {
+            Section("T18  El portero saca, no dispara al arco contrario");
+            try
+            {
+                object eng = NewEngine();
+                SetField(eng, "selectedHomeIndex", 0);
+                SetField(eng, "selectedAwayIndex", 1);
+                Call(eng, "StartMatch");
+
+                object ball = BallOf(eng);
+                object[] blue = BlueOf(eng);
+                object gk = blue[0];
+                SetField(eng, "controlledIndex", 0);
+
+                float gkX = (float)GetField(gk, "X");
+                SetField(gk, "X", 12f);
+                SetField(gk, "Y", 20f);
+                SetField(ball, "X", 13.2f);
+                SetField(ball, "Y", 20f);
+                SetField(ball, "IsControlled", false);
+                SetField(ball, "Vx", 0f);
+                SetField(ball, "Vy", 0f);
+
+                // Cargar y soltar el "disparo" con el portero
+                for (int i = 0; i < 10; i++) Call(eng, "HandleShooting", true, false, false, gk);
+                Call(eng, "HandleShooting", false, false, false, gk);
+
+                float vx = (float)GetField(ball, "Vx");
+                float vy = (float)GetField(ball, "Vy");
+                Check("T18.a El portero saca hacia su propio campo (no al arco contrario)", vx > 0.5f,
+                    string.Format("Vx={0:F2} Vy={1:F2} (un disparo erroneo seria Vx<0 hacia x=110)", vx, vy));
+
+                // Y el portero rival (rojo) saca hacia la izquierda
+                object eng2 = NewEngine();
+                SetField(eng2, "selectedHomeIndex", 0);
+                SetField(eng2, "selectedAwayIndex", 1);
+                Call(eng2, "StartMatch");
+                object ball2 = BallOf(eng2);
+                object[] red = RedOf(eng2);
+                object rgk = red[0];
+                SetField(rgk, "X", 108f);
+                SetField(rgk, "Y", 20f);
+                SetField(ball2, "X", 106.8f);
+                SetField(ball2, "Y", 20f);
+                SetField(ball2, "IsControlled", false);
+                SetField(ball2, "Vx", 0f);
+                SetField(ball2, "Vy", 0f);
+                for (int i = 0; i < 10; i++) Call(eng2, "HandleShooting", true, false, false, rgk);
+                Call(eng2, "HandleShooting", false, false, false, rgk);
+                float rvx = (float)GetField(ball2, "Vx");
+                Check("T18.b El portero rival saca hacia su propio campo", rvx < -0.5f, "Vx = " + rvx.ToString("F2"));
+            }
+            catch (Exception ex)
+            {
+                Check("T18 Portero", false, ex.GetType().Name + ": " + ex.Message);
+            }
+        }
+
+        // =====================================================================
+        // Disparo con efecto: el jugador que se mueve lateralmente curva el
+        // disparo. Debe curvarse, pero seguir siendo un disparo razonable.
+        // =====================================================================
+        static void TestCurvedShot()
+        {
+            Section("T19  Disparo con efecto (curva por golpeo lateral)");
+            float straightY = -999f, curvedY = -999f;
+            try
+            {
+                // Tiro recto: el jugador no se mueve lateralmente (DirY = 0)
+                object eng = NewEngine();
+                SetField(eng, "selectedHomeIndex", 0);
+                SetField(eng, "selectedAwayIndex", 1);
+                SetField(eng, "selectedDifficultyIndex", 1);
+                Call(eng, "StartMatch");
+                object ball = BallOf(eng);
+                object[] blue = BlueOf(eng);
+                object c = blue[(int)GetField(eng, "controlledIndex")];
+                SetField(c, "X", 90f); SetField(c, "Y", 20f);
+                SetField(c, "DirX", 1f); SetField(c, "DirY", 0f);
+                SetField(c, "HasBall", true);
+                SetField(ball, "X", 91.35f); SetField(ball, "Y", 20f);
+                SetField(ball, "IsControlled", true);
+                SetField(ball, "Vx", 0f); SetField(ball, "Vy", 0f);
+                for (int i = 0; i < 12; i++) Call(eng, "HandleShooting", true, false, false, c);
+                Call(eng, "HandleShooting", false, false, false, c);
+                for (int i = 0; i < 300; i++)
+                {
+                    Call(ball, "Update");
+                    float bx = (float)GetField(ball, "X");
+                    if (bx >= 110f) { straightY = (float)GetField(ball, "Y"); break; }
+                    if (BallSpeed(ball) < 0.05f) { straightY = (float)GetField(ball, "Y"); break; }
+                }
+
+                // Tiro con efecto: el jugador corre hacia arriba al golpear
+                object eng2 = NewEngine();
+                SetField(eng2, "selectedHomeIndex", 0);
+                SetField(eng2, "selectedAwayIndex", 1);
+                SetField(eng2, "selectedDifficultyIndex", 1);
+                Call(eng2, "StartMatch");
+                object ball2 = BallOf(eng2);
+                object[] blue2 = BlueOf(eng2);
+                object c2 = blue2[(int)GetField(eng2, "controlledIndex")];
+                SetField(c2, "X", 90f); SetField(c2, "Y", 20f);
+                SetField(c2, "DirX", 0.85f); SetField(c2, "DirY", -0.52f);
+                SetField(c2, "HasBall", true);
+                SetField(ball2, "X", 91.35f); SetField(ball2, "Y", 20f);
+                SetField(ball2, "IsControlled", true);
+                SetField(ball2, "Vx", 0f); SetField(ball2, "Vy", 0f);
+                for (int i = 0; i < 12; i++) Call(eng2, "HandleShooting", true, false, false, c2);
+                Call(eng2, "HandleShooting", false, false, false, c2);
+                for (int i = 0; i < 300; i++)
+                {
+                    Call(ball2, "Update");
+                    float bx = (float)GetField(ball2, "X");
+                    if (bx >= 110f) { curvedY = (float)GetField(ball2, "Y"); break; }
+                    if (BallSpeed(ball2) < 0.05f) { curvedY = (float)GetField(ball2, "Y"); break; }
+                }
+
+                float dev = curvedY - straightY;
+                Check("T19.a El disparo con efecto se desvía", Math.Abs(dev) > 0.4f,
+                    string.Format("recto Y={0:F2} | con efecto Y={1:F2} (desviación {2:F2} celdas)", straightY, curvedY, dev));
+                Check("T19.b La desviación es razonable (no se va de la cancha)", Math.Abs(dev) < 6f,
+                    string.Format("desviación de {0:F2} celdas (límite 6)", dev));
+            }
+            catch (Exception ex)
+            {
+                Check("T19 Disparo con efecto", false, ex.GetType().Name + ": " + ex.Message);
+            }
+        }
+
+        // =====================================================================
+        // SAQUE DE ESQUINA: quien manda el balon fuera decide corner o arco.
+        // =====================================================================
+        static void TestCornerKicks()
+        {
+            Section("T20  Saque de esquina (corner vs saque de arco)");
+            try
+            {
+                // ---------- a) Despeje del rival por SU linea de fondo ----------
+                object eng = NewEngine();
+                SetField(eng, "selectedHomeIndex", 0);
+                SetField(eng, "selectedAwayIndex", 1);
+                Call(eng, "StartMatch");
+                object ball = BallOf(eng);
+                object[] blue = BlueOf(eng);
+                object[] red = RedOf(eng);
+
+                SetField(ball, "X", 112f);
+                SetField(ball, "Y", 12f);            // fuera del arco (17..23)
+                SetField(ball, "LastKicker", red[2]); // lo mando fuera el que defiende
+                Call(eng, "CheckMatchBoundaries");
+
+                Check("T20.a Despeje del defensor por su fondo = CORNER", MState(eng) == "CornerReset",
+                    "estado = " + MState(eng));
+                Check("T20.b El corner es del equipo atacante (usuario)",
+                    (int)GetField(eng, "restartCornerTeam") == 1,
+                    "equipo que saca = " + GetField(eng, "restartCornerTeam"));
+
+                // ---------- Se coloca el corner ----------
+                Call(eng, "ResetToCorner");
+                float bx = (float)GetField(ball, "X");
+                float by = (float)GetField(ball, "Y");
+                Check("T20.c El balon queda en la esquina derecha",
+                    bx > 105f && (by < 8f || by > 32f),
+                    string.Format("balon en ({0:F1}, {1:F1})", bx, by));
+
+                int ci = (int)GetField(eng, "controlledIndex");
+                string role = GetField(blue[ci], "Role").ToString();
+                Check("T20.d El usuario saca el corner (no el portero)", ci != 0 && role != "Goalkeeper",
+                    "indice controlado = " + ci + " rol = " + role);
+
+                float tdx = (float)GetField(blue[ci], "X") - bx;
+                float tdy = ((float)GetField(blue[ci], "Y") - by) * 1.8f;
+                float tdist = (float)Math.Sqrt(tdx * tdx + tdy * tdy);
+                Check("T20.e El ejecutor esta al alcance del balon", tdist <= 1.9f,
+                    "distancia ejecutor-balon = " + tdist.ToString("F2") + " celdas");
+
+                Call(eng, "UpdateBallPossession");
+                Check("T20.f El ejecutor toma la posesion", (bool)GetField(ball, "IsControlled"),
+                    "IsControlled = " + GetField(ball, "IsControlled"));
+
+                // ---------- b) El atacante la manda fuera: saque de arco ----------
+                object eng2 = NewEngine();
+                SetField(eng2, "selectedHomeIndex", 0);
+                SetField(eng2, "selectedAwayIndex", 1);
+                Call(eng2, "StartMatch");
+                object ball2 = BallOf(eng2);
+                object[] blue2 = BlueOf(eng2);
+                SetField(ball2, "X", 112f);
+                SetField(ball2, "Y", 12f);
+                SetField(ball2, "LastKicker", blue2[2]); // lo mando el atacante
+                Call(eng2, "CheckMatchBoundaries");
+                Check("T20.g Si lo manda el atacante es SAQUE DE ARCO", MState(eng2) == "GoalKickReset",
+                    "estado = " + MState(eng2));
+
+                // ---------- c) Sin ultimo toque: saque de arco (prudente) ----------
+                object eng3 = NewEngine();
+                SetField(eng3, "selectedHomeIndex", 0);
+                SetField(eng3, "selectedAwayIndex", 1);
+                Call(eng3, "StartMatch");
+                object ball3 = BallOf(eng3);
+                SetField(ball3, "X", 112f);
+                SetField(ball3, "Y", 30f);
+                SetField(ball3, "LastKicker", null);
+                Call(eng3, "CheckMatchBoundaries");
+                Check("T20.h Balon sin toque claro = SAQUE DE ARCO", MState(eng3) == "GoalKickReset",
+                    "estado = " + MState(eng3));
+
+                // ---------- d) Corner para el rival en el lado izquierdo ----------
+                object eng4 = NewEngine();
+                SetField(eng4, "selectedHomeIndex", 0);
+                SetField(eng4, "selectedAwayIndex", 1);
+                Call(eng4, "StartMatch");
+                object ball4 = BallOf(eng4);
+                object[] blue4 = BlueOf(eng4);
+                SetField(ball4, "X", 8f);
+                SetField(ball4, "Y", 30f);
+                SetField(ball4, "LastKicker", blue4[1]); // despeje del azul (defiende x=10)
+                Call(eng4, "CheckMatchBoundaries");
+                Check("T20.i Despeje azul por su fondo = corner del rival",
+                    MState(eng4) == "CornerReset" && (int)GetField(eng4, "restartCornerTeam") == 2,
+                    "estado = " + MState(eng4) + " equipo = " + GetField(eng4, "restartCornerTeam"));
+
+                Call(eng4, "ResetToCorner");
+                float b4x = (float)GetField(ball4, "X");
+                float b4y = (float)GetField(ball4, "Y");
+                Check("T20.j El corner del rival se coloca en la esquina izquierda",
+                    b4x < 15f && (b4y < 8f || b4y > 32f),
+                    string.Format("balon en ({0:F1}, {1:F1})", b4x, b4y));
+
+                // ---------- e) De extremo a extremo en un partido real ----------
+                // Los saques de fondo son raros (casi todo tiro va al arco), asi
+                // que se juegan varios partidos con semilla hasta ver alguno.
+                int corners = 0, goalKicks = 0, throwIns = 0;
+                int matchesPlayed = 0;
+
+                for (int seed = 0; seed < 8 && corners == 0; seed++)
+                {
+                    object eng5 = NewSeededEngine(4100 + seed);
+                    SetField(eng5, "selectedHomeIndex", 0);
+                    SetField(eng5, "selectedAwayIndex", 1);
+                    SetField(eng5, "selectedDifficultyIndex", 1);
+                    SetField(eng5, "selectedDurationIndex", 0);
+                    Call(eng5, "StartMatch");
+                    object ball5 = BallOf(eng5);
+                    object[] blue5 = BlueOf(eng5);
+                    matchesPlayed++;
+
+                    string prevState = "";
+                    for (int f = 0; f < 3600; f++)
+                    {
+                        DriveUser(eng5, ball5, blue5);
+                        Call(eng5, "UpdateGame");
+
+                        string st = MState(eng5);
+                        if (st != prevState)
+                        {
+                            if (st == "CornerReset") corners++;
+                            else if (st == "GoalKickReset") goalKicks++;
+                            else if (st == "ThrowInReset") throwIns++;
+                        }
+                        prevState = st;
+                    }
+                }
+                Console.WriteLine("  [INFO] en " + matchesPlayed + " partido(s) -> corner: " + corners +
+                                  " | arco: " + goalKicks + " | banda: " + throwIns);
+                Check("T20.k En partido real salen saques de esquina",
+                    corners > 0 && (corners + goalKicks) > 0,
+                    string.Format("corner={0} arco={1} banda={2} en {3} partido(s)",
+                        corners, goalKicks, throwIns, matchesPlayed));
+            }
+            catch (Exception ex)
+            {
+                Check("T20 Saque de esquina", false, ex.GetType().Name + ": " + ex.Message);
+            }
+        }
+
+        // =====================================================================
+        // CAMBIO AUTOMATICO DE JUGADOR EN DEFENSA.
+        // =====================================================================
+        static void TestAutoSwitch()
+        {
+            Section("T21  Cambio automatico de jugador en defensa");
+            try
+            {
+                object eng = NewSeededEngine(3000);
+                SetField(eng, "selectedHomeIndex", 0);
+                SetField(eng, "selectedAwayIndex", 1);
+                SetField(eng, "selectedDifficultyIndex", 1);
+                Call(eng, "StartMatch");
+                object ball = BallOf(eng);
+                object[] blue = BlueOf(eng);
+                object[] red = RedOf(eng);
+
+                // Escenario: el rival tiene el balon en el centro, un compañero
+                // azul esta pegado y el controlado esta lejisimos.
+                SetField(ball, "X", 90f);
+                SetField(ball, "Y", 20f);
+                SetField(ball, "Vx", 0f);
+                SetField(ball, "Vy", 0f);
+                SetField(ball, "IsControlled", true);
+
+                for (int i = 0; i < blue.Length; i++) SetField(blue[i], "HasBall", false);
+                for (int i = 0; i < red.Length; i++) SetField(red[i], "HasBall", false);
+
+                SetField(red[3], "X", 90f);
+                SetField(red[3], "Y", 20f);
+                SetField(red[3], "HasBall", true);
+
+                SetField(blue[1], "X", 60f); SetField(blue[1], "Y", 20f);
+                SetField(blue[2], "X", 92f); SetField(blue[2], "Y", 20f);
+                SetField(blue[3], "X", 70f); SetField(blue[3], "Y", 10f);
+                SetField(blue[4], "X", 75f); SetField(blue[4], "Y", 30f);
+
+                SetField(eng, "controlledIndex", 1);
+                Call(eng, "UpdateControlledFlag");
+                SetField(eng, "autoSwitchCooldown", 0);
+                Call(eng, "UpdateAutoSwitch");
+
+                Check("T21.a En defensa el cursor va al mejor colocado",
+                    (int)GetField(eng, "controlledIndex") == 2,
+                    "indice controlado = " + GetField(eng, "controlledIndex") + " (esperado 2)");
+
+                // Con el balon en poder del usuario NO se toca el cursor.
+                SetField(eng, "controlledIndex", 1);
+                Call(eng, "UpdateControlledFlag");
+                SetField(eng, "autoSwitchCooldown", 0);
+                SetField(red[3], "HasBall", false);
+                SetField(blue[2], "HasBall", true);
+                Call(eng, "UpdateAutoSwitch");
+                Check("T21.b Si atacamos no cambia el cursor",
+                    (int)GetField(eng, "controlledIndex") == 1,
+                    "indice controlado = " + GetField(eng, "controlledIndex") + " (esperado 1)");
+
+                // Al portero no se le quita el control nunca.
+                SetField(eng, "controlledIndex", 0);
+                Call(eng, "UpdateControlledFlag");
+                SetField(blue[2], "HasBall", false);
+                SetField(red[3], "HasBall", true);
+                SetField(eng, "autoSwitchCooldown", 0);
+                Call(eng, "UpdateAutoSwitch");
+                Check("T21.c Al portero no se le quita el control",
+                    (int)GetField(eng, "controlledIndex") == 0,
+                    "indice controlado = " + GetField(eng, "controlledIndex") + " (esperado 0)");
+
+                // El cambio manual (Q) manda durante unos frames.
+                SetField(eng, "controlledIndex", 3);
+                Call(eng, "UpdateControlledFlag");
+                SetField(eng, "autoSwitchCooldown", 15);
+                Call(eng, "UpdateAutoSwitch");
+                Check("T21.d El cambio manual tiene frames de gracia",
+                    (int)GetField(eng, "controlledIndex") == 3,
+                    "indice controlado = " + GetField(eng, "controlledIndex") + " (esperado 3)");
+
+                // Un caso con el balon en movimiento: se anticipa, no se persigue.
+                SetField(eng, "controlledIndex", 1);
+                Call(eng, "UpdateControlledFlag");
+                SetField(eng, "autoSwitchCooldown", 0);
+                SetField(ball, "X", 80f);
+                SetField(ball, "Y", 20f);
+                SetField(ball, "Vx", 2f);
+                SetField(ball, "Vy", 0f);
+                SetField(ball, "IsControlled", false);   // balon en vuelo
+                SetField(blue[1], "X", 60f); SetField(blue[1], "Y", 20f);
+                SetField(blue[2], "X", 96f); SetField(blue[2], "Y", 20f);
+                Call(eng, "UpdateAutoSwitch");
+                Check("T21.e Con el balon en movimiento se anticipa y cambia",
+                    (int)GetField(eng, "controlledIndex") == 2,
+                    "indice controlado = " + GetField(eng, "controlledIndex") + " (esperado 2)");
+            }
+            catch (Exception ex)
+            {
+                Check("T21 Cambio automatico", false, ex.GetType().Name + ": " + ex.Message);
+            }
         }
 
         // =====================================================================
@@ -1340,6 +1828,114 @@ namespace PES2017_CMD
             catch (Exception ex)
             {
                 Check("T10 Rendimiento", false, ex.GetType().Name + ": " + ex.Message);
+            }
+        }
+
+        // =====================================================================
+        // T22: render ANSI. Se valida el texto que se enviaria al terminal sin
+        // escribirlo (Terminal.RenderToString), para que la suite no se llene
+        // de secuencias de escape.
+        // =====================================================================
+        static int CountCursorMoves(string s)
+        {
+            int count = 0;
+            for (int i = 0; i + 1 < s.Length; i++)
+            {
+                if (s[i] != '\u001B' || s[i + 1] != '[') continue;
+                int j = i + 2;
+                bool d1 = false;
+                while (j < s.Length && char.IsDigit(s[j])) { j++; d1 = true; }
+                if (!d1 || j >= s.Length || s[j] != ';') continue;
+                j++;
+                bool d2 = false;
+                while (j < s.Length && char.IsDigit(s[j])) { j++; d2 = true; }
+                if (d2 && j < s.Length && s[j] == 'H') count++;
+            }
+            return count;
+        }
+
+        static void TestTerminalRenderer()
+        {
+            Section("T22  Render ANSI multiplataforma (256 colores, diff por celda)");
+            try
+            {
+                Check("T22.a La paleta traduce los 16 colores al cubo ANSI 6x6x6",
+                    Palette.FromConsoleColor(ConsoleColor.Black) == 16 &&
+                    Palette.FromConsoleColor(ConsoleColor.White) == 231 &&
+                    Palette.FromConsoleColor(ConsoleColor.Red) == 196 &&
+                    Palette.FromConsoleColor(ConsoleColor.DarkGreen) == Palette.GrassA,
+                    "negro=16 blanco=231 rojo=196 cesped=" + Palette.GrassA);
+
+                object eng = NewSeededEngine(7);
+                SetField(eng, "selectedHomeIndex", 0);
+                SetField(eng, "selectedAwayIndex", 1);
+                SetField(eng, "selectedDifficultyIndex", 2);
+                SetField(eng, "selectedDurationIndex", 2);
+                Call(eng, "StartMatch");
+                for (int i = 0; i < 40; i++) Call(eng, "UpdateGame");
+                Call(eng, "RenderFrame");
+
+                char[,] cur = (char[,])GetField(eng, "currentChars");
+                int[,] curFg = (int[,])GetField(eng, "currentFg");
+                int[,] curBg = (int[,])GetField(eng, "currentBg");
+                char[,] prv = (char[,])GetField(eng, "prevChars");
+                int[,] prvFg = (int[,])GetField(eng, "prevFg");
+                int[,] prvBg = (int[,])GetField(eng, "prevBg");
+
+                // Frame completo (los prev estan vacios)
+                string frame1 = Terminal.RenderToString(cur, curFg, curBg, prv, prvFg, prvBg, 120, 40);
+
+                bool formatOk = frame1.IndexOf("\u001B[38;5;") >= 0 &&
+                                frame1.IndexOf(";48;5;", StringComparison.Ordinal) > 0 &&
+                                frame1.IndexOf("\u001B[1;") >= 0;
+                Check("T22.b Formato ANSI: cursor + color 256 (38;5;n / 48;5;n)",
+                    formatOk, "longitud=" + frame1.Length + " bytes de texto");
+
+                int moves1 = CountCursorMoves(frame1);
+                Check("T22.c El diff agrupa tramos (no pinta celda a celda)",
+                    moves1 > 0 && moves1 < 1200,
+                    moves1 + " tramos para 4800 celdas");
+
+                Check("T22.d Franjas de cesped: conviven los dos verdes",
+                    frame1.IndexOf(";48;5;" + Palette.GrassA + "m") > 0 &&
+                    frame1.IndexOf(";48;5;" + Palette.GrassB + "m") > 0,
+                    "verdes ANSI " + Palette.GrassA + " y " + Palette.GrassB);
+
+                // Segundo frame sin cambios: solo el reset, ninguna celda
+                string frame2 = Terminal.RenderToString(cur, curFg, curBg, prv, prvFg, prvBg, 120, 40);
+                Check("T22.e Un frame sin cambios no escribe ninguna celda",
+                    CountCursorMoves(frame2) == 0,
+                    "salida=[" + frame2.Replace("\u001B", "ESC") + "]");
+
+                // Un unico pixel cambiado -> exactamente un tramo
+                cur[60, 20] = 'Z';
+                curFg[60, 20] = Palette.FromConsoleColor(ConsoleColor.Yellow);
+                curBg[60, 20] = Palette.FromConsoleColor(ConsoleColor.Black);
+                string frame3 = Terminal.RenderToString(cur, curFg, curBg, prv, prvFg, prvBg, 120, 40);
+                Check("T22.f Un solo pixel cambiado emite un solo tramo",
+                    CountCursorMoves(frame3) == 1 && frame3.IndexOf('Z') > 0,
+                    "tramos=" + CountCursorMoves(frame3));
+
+                // El estado prev queda sincronizado tras cada frame
+                Check("T22.g El buffer prev queda sincronizado con el frame",
+                    prv[60, 20] == 'Z' && prvFg[60, 20] == curFg[60, 20],
+                    "prev[60,20]='" + prv[60, 20] + "'");
+
+                // El juego real (30 fps) debe caber de sobra en un frame
+                Stopwatch sw = Stopwatch.StartNew();
+                for (int i = 0; i < 300; i++)
+                {
+                    cur[60, 20] = (i % 2 == 0) ? 'Z' : 'Y';
+                    Terminal.RenderToString(cur, curFg, curBg, prv, prvFg, prvBg, 120, 40);
+                }
+                sw.Stop();
+                double ms = (double)sw.ElapsedMilliseconds / 300.0;
+                Check("T22.h Render ANSI dentro del presupuesto (33.3 ms)",
+                    ms < 33.3, string.Format("{0:F3} ms/frame de construccion", ms));
+            }
+            catch (Exception ex)
+            {
+                Check("T22 Render ANSI", false, ex.GetType().Name + ": " + ex.Message);
             }
         }
     }

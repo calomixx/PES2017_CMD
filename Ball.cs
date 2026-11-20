@@ -72,10 +72,11 @@ namespace PES2017_CMD
 
         /// <summary>
         /// Fuerza con la que el efecto Magnus desvía el balon por frame.
-        /// Ajustado para que un giro maximo (Spin = 1) desvie ~2 celdas en
-        /// un disparo desde 20 celdas de distancia: perceptible, no dominante.
+        /// Ajustado para que un golpe con el lateral del pie desvie ~1 celda
+        /// en un disparo corto y varios en un disparo desde lejos: perceptible
+        /// sin sacar el tiro fuera del arco.
         /// </summary>
-        public const float SpinStrength = 0.030f;
+        public const float SpinStrength = 0.060f;
 
         public void Kick(float dirX, float dirY, float power)
         {
@@ -103,8 +104,11 @@ namespace PES2017_CMD
         /// Se usa tanto en la simulacion real como en la prediccion, para que
         /// el portero anticipe la trayectoria curva igual que la real.
         /// </summary>
-        private static void ApplySpin(ref float vx, ref float vy, float spin)
+        private static void ApplySpin(float vx, float vy, float spin, out float newVx, out float newVy)
         {
+            newVx = vx;
+            newVy = vy;
+
             if (Math.Abs(spin) < 0.0005f) return;
 
             float speed = (float)Math.Sqrt(vx * vx + vy * vy);
@@ -114,8 +118,8 @@ namespace PES2017_CMD
             float px = -vy / speed;
             float py = vx / speed;
 
-            vx += px * spin * SpinStrength;
-            vy += py * spin * SpinStrength;
+            newVx = vx + px * spin * SpinStrength;
+            newVy = vy + py * spin * SpinStrength;
         }
 
         public void Update()
@@ -133,7 +137,10 @@ namespace PES2017_CMD
             Y += Vy;
 
             // Efecto Magnus: el balon curva mientras vuela
-            ApplySpin(ref Vx, ref Vy, Spin);
+            float spVx, spVy;
+            ApplySpin(Vx, Vy, Spin, out spVx, out spVy);
+            Vx = spVx;
+            Vy = spVy;
 
             // Progressive friction deceleration
             float speed = (float)Math.Sqrt(Vx * Vx + Vy * Vy);
@@ -211,7 +218,10 @@ namespace PES2017_CMD
 
                 // Mismo efecto Magnus que en Update(): el portero debe
                 // anticipar la trayectoria curva, no la recta.
-                ApplySpin(ref simVx, ref simVy, simSpin);
+                float spVx, spVy;
+                ApplySpin(simVx, simVy, simSpin, out spVx, out spVy);
+                simVx = spVx;
+                simVy = spVy;
 
                 float speed = (float)Math.Sqrt(simVx * simVx + simVy * simVy);
                 if (speed > 0.005f)

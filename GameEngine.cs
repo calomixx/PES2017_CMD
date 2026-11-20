@@ -26,7 +26,8 @@ namespace PES2017_CMD
         Playing,
         GoalCelebration,
         ThrowInReset,
-        GoalKickReset
+        GoalKickReset,
+        CornerReset
     }
 
     public class GameEngine
@@ -34,14 +35,14 @@ namespace PES2017_CMD
         public const int Width = 120;
         public const int Height = 40;
 
-        // Double buffer arrays
+        // Double buffer arrays (fg/bg guardan indices de la paleta ANSI de 256 colores)
         private char[,] currentChars;
-        private ConsoleColor[,] currentFg;
-        private ConsoleColor[,] currentBg;
+        private int[,] currentFg;
+        private int[,] currentBg;
 
         private char[,] prevChars;
-        private ConsoleColor[,] prevFg;
-        private ConsoleColor[,] prevBg;
+        private int[,] prevFg;
+        private int[,] prevBg;
 
         // Core Systems
         private Field field;
@@ -86,6 +87,17 @@ namespace PES2017_CMD
         private float restartBallY;
         private int restartGoalSide;
 
+        // Saque de esquina: que linea se cruzo, a que equipo le toca sacar
+        // y si la esquina es la de arriba (Y~4) o la de abajo (Y~36).
+        private int restartCornerSide;
+        private int restartCornerTeam;
+        private bool restartCornerTop;
+
+        // Cambio automatico de jugador en defensa: enmudece unos frames
+        // despues de un cambio manual (Q) o automatico para no pelearse
+        // con la eleccion del jugador.
+        private int autoSwitchCooldown;
+
         // Classic PES Action States
         private float shotChargePower;
         private bool isChargingShot;
@@ -108,35 +120,16 @@ namespace PES2017_CMD
 
         private int frameCount;
 
-        // Win32 API for silky smooth non-blocking input
-        [DllImport("user32.dll")]
-        private static extern short GetAsyncKeyState(int vKey);
-
-        private const int VK_TAB = 0x09;
-        private const int VK_RETURN = 0x0D;
-        private const int VK_SPACE = 0x20;
-        private const int VK_LEFT = 0x25;
-        private const int VK_UP = 0x26;
-        private const int VK_RIGHT = 0x27;
-        private const int VK_DOWN = 0x28;
-        private const int VK_ESCAPE = 0x1B;
-        private const int VK_KEY_Q = 0x51;
-        private const int VK_KEY_W = 0x57;
-        private const int VK_KEY_E = 0x45;
-        private const int VK_KEY_A = 0x41;
-        private const int VK_KEY_S = 0x53;
-        private const int VK_KEY_D = 0x44;
-        private const int VK_KEY_R = 0x52;
 
         public GameEngine()
         {
             currentChars = new char[Width, Height];
-            currentFg = new ConsoleColor[Width, Height];
-            currentBg = new ConsoleColor[Width, Height];
+            currentFg = new int[Width, Height];
+            currentBg = new int[Width, Height];
 
             prevChars = new char[Width, Height];
-            prevFg = new ConsoleColor[Width, Height];
-            prevBg = new ConsoleColor[Width, Height];
+            prevFg = new int[Width, Height];
+            prevBg = new int[Width, Height];
 
             for (int y = 0; y < Height; y++)
             {
@@ -247,35 +240,39 @@ namespace PES2017_CMD
             if (x >= 0 && x < Width && y >= 0 && y < Height)
             {
                 currentChars[x, y] = c;
-                currentFg[x, y] = fg;
-                currentBg[x, y] = bg;
+                currentFg[x, y] = Palette.FromConsoleColor(fg);
+                currentBg[x, y] = Palette.FromConsoleColor(bg);
             }
         }
 
         public void DrawText(int x, int y, string text, ConsoleColor fg, ConsoleColor bg)
         {
             if (y < 0 || y >= Height || string.IsNullOrEmpty(text)) return;
+            int fgIndex = Palette.FromConsoleColor(fg);
+            int bgIndex = Palette.FromConsoleColor(bg);
             for (int i = 0; i < text.Length; i++)
             {
                 int px = x + i;
                 if (px >= 0 && px < Width)
                 {
                     currentChars[px, y] = text[i];
-                    currentFg[px, y] = fg;
-                    currentBg[px, y] = bg;
+                    currentFg[px, y] = fgIndex;
+                    currentBg[px, y] = bgIndex;
                 }
             }
         }
 
         public void ClearBuffer(char c, ConsoleColor fg, ConsoleColor bg)
         {
+            int fgIndex = Palette.FromConsoleColor(fg);
+            int bgIndex = Palette.FromConsoleColor(bg);
             for (int y = 0; y < Height; y++)
             {
                 for (int x = 0; x < Width; x++)
                 {
                     currentChars[x, y] = c;
-                    currentFg[x, y] = fg;
-                    currentBg[x, y] = bg;
+                    currentFg[x, y] = fgIndex;
+                    currentBg[x, y] = bgIndex;
                 }
             }
         }
@@ -306,86 +303,25 @@ namespace PES2017_CMD
 
         private void ProcessInput()
         {
-            bool upKey = false;
-            bool downKey = false;
-            bool leftKey = false;
-            bool rightKey = false;
-            bool qKey = false;
-            bool wKey = false;
-            bool eKey = false;
-            bool aKey = false;
-            bool sKey = false;
-            bool dKey = false;
-            bool rKey = false;
-            bool escKey = false;
-            bool tabKey = false;
-            bool enterKey = false;
-            bool spaceKey = false;
+            // Entrada multiplataforma: Win32 (estado real de tecla) en Windows,
+            // lector ANSI con ventana de "tecla mantenida" en Linux/macOS.
+            TerminalInput.Poll();
 
-            bool winApiAvailable = false;
-            try
-            {
-                short upState = GetAsyncKeyState(VK_UP);
-                short downState = GetAsyncKeyState(VK_DOWN);
-                short leftState = GetAsyncKeyState(VK_LEFT);
-                short rightState = GetAsyncKeyState(VK_RIGHT);
-                short qState = GetAsyncKeyState(VK_KEY_Q);
-                short wState = GetAsyncKeyState(VK_KEY_W);
-                short eState = GetAsyncKeyState(VK_KEY_E);
-                short aState = GetAsyncKeyState(VK_KEY_A);
-                short sState = GetAsyncKeyState(VK_KEY_S);
-                short dState = GetAsyncKeyState(VK_KEY_D);
-                short rState = GetAsyncKeyState(VK_KEY_R);
-                short escState = GetAsyncKeyState(VK_ESCAPE);
-                short tabState = GetAsyncKeyState(VK_TAB);
-                short enterState = GetAsyncKeyState(VK_RETURN);
-                short spaceState = GetAsyncKeyState(VK_SPACE);
-
-                upKey = ((upState & 0x8000) != 0);
-                downKey = ((downState & 0x8000) != 0);
-                leftKey = ((leftState & 0x8000) != 0);
-                rightKey = ((rightState & 0x8000) != 0);
-                qKey = ((qState & 0x8000) != 0);
-                wKey = ((wState & 0x8000) != 0);
-                eKey = ((eState & 0x8000) != 0);
-                aKey = ((aState & 0x8000) != 0);
-                sKey = ((sState & 0x8000) != 0);
-                dKey = ((dState & 0x8000) != 0);
-                rKey = ((rState & 0x8000) != 0);
-                escKey = ((escState & 0x8000) != 0);
-                tabKey = ((tabState & 0x8000) != 0);
-                enterKey = ((enterState & 0x8000) != 0);
-                spaceKey = ((spaceState & 0x8000) != 0);
-
-                winApiAvailable = true;
-            }
-            catch
-            {
-                winApiAvailable = false;
-            }
-
-            while (Console.KeyAvailable)
-            {
-                ConsoleKeyInfo key = Console.ReadKey(true);
-                if (!winApiAvailable)
-                {
-                    if (key.Key == ConsoleKey.UpArrow) upKey = true;
-                    if (key.Key == ConsoleKey.DownArrow) downKey = true;
-                    if (key.Key == ConsoleKey.LeftArrow) leftKey = true;
-                    if (key.Key == ConsoleKey.RightArrow) rightKey = true;
-                    if (key.Key == ConsoleKey.Q) qKey = true;
-                    if (key.Key == ConsoleKey.W) wKey = true;
-                    if (key.Key == ConsoleKey.E) eKey = true;
-                    if (key.Key == ConsoleKey.A) aKey = true;
-                    if (key.Key == ConsoleKey.S) sKey = true;
-                    if (key.Key == ConsoleKey.D) dKey = true;
-                    if (key.Key == ConsoleKey.R) rKey = true;
-                    if (key.Key == ConsoleKey.Escape) escKey = true;
-                    if (key.Key == ConsoleKey.Tab) tabKey = true;
-                    if (key.Key == ConsoleKey.Enter) enterKey = true;
-                    if (key.Key == ConsoleKey.Spacebar) spaceKey = true;
-                }
-            }
+            bool upKey = TerminalInput.Up;
+            bool downKey = TerminalInput.Down;
+            bool leftKey = TerminalInput.Left;
+            bool rightKey = TerminalInput.Right;
+            bool qKey = TerminalInput.Q;
+            bool wKey = TerminalInput.W;
+            bool eKey = TerminalInput.E;
+            bool aKey = TerminalInput.A;
+            bool sKey = TerminalInput.S;
+            bool dKey = TerminalInput.D;
+            bool rKey = TerminalInput.R;
+            bool escKey = TerminalInput.Esc;
+            bool tabKey = TerminalInput.Tab;
+            bool enterKey = TerminalInput.Enter;
+            bool spaceKey = TerminalInput.Space;
 
             if (escKey)
             {
@@ -623,7 +559,76 @@ namespace PES2017_CMD
             {
                 controlledIndex = bestIndex;
                 UpdateControlledFlag();
+
+                // Respetar la eleccion manual: unos frames de gracia antes de
+                // que el cambio automatico pueda volver a mover el cursor.
+                autoSwitchCooldown = 15;
+
                 PlaySound(850, 40);
+            }
+        }
+
+        /// <summary>
+        /// Cambio automatico de jugador en defensa: mientras el rival tiene el
+        /// balon, el control pasa al compañero mejor colocado para cortar la
+        /// jugada. Se anticipa a la posicion FUTURA del balon (PredictPosition)
+        /// para no llegar siempre tarde, que es el motivo por el que en PES el
+        /// cursor no se queda clavado en un defensa que ya no llega.
+        ///
+        /// No toca el control si atacamos, si el jugador actual ya tiene el
+        /// balon, si controlamos al portero, ni durante los frames de gracia
+        /// posteriores a un cambio manual.
+        /// </summary>
+        private void UpdateAutoSwitch()
+        {
+            if (autoSwitchCooldown > 0)
+            {
+                autoSwitchCooldown--;
+                return;
+            }
+
+            if (isChargingShot) return;
+
+            Player holder = GetBallHolder();
+            if (holder != null && holder.TeamId == 1) return;
+
+            Player current = blueTeam[controlledIndex];
+            if (current.Role == PlayerRole.Goalkeeper) return;
+            if (current.HasBall) return;
+
+            float futureX, futureY;
+            ball.PredictPosition(8, out futureX, out futureY);
+
+            int bestIndex = -1;
+            float bestDist = float.MaxValue;
+            for (int i = 0; i < blueTeam.Length; i++)
+            {
+                if (blueTeam[i].Role == PlayerRole.Goalkeeper) continue;
+
+                float dx = blueTeam[i].X - futureX;
+                float dy = (blueTeam[i].Y - futureY) * 1.8f;
+                float d = (float)Math.Sqrt(dx * dx + dy * dy);
+
+                if (d < bestDist)
+                {
+                    bestDist = d;
+                    bestIndex = i;
+                }
+            }
+
+            if (bestIndex < 0 || bestIndex == controlledIndex) return;
+
+            float cdx = current.X - futureX;
+            float cdy = (current.Y - futureY) * 1.8f;
+            float currentDist = (float)Math.Sqrt(cdx * cdx + cdy * cdy);
+
+            // Solo si el candidato esta CLARAMENTE mejor colocado: si no, el
+            // cursor parpadearia entre dos compañeros parecidos.
+            if (bestDist < currentDist - 4.0f)
+            {
+                controlledIndex = bestIndex;
+                UpdateControlledFlag();
+                autoSwitchCooldown = 10;
             }
         }
 
@@ -667,6 +672,10 @@ namespace PES2017_CMD
 
                 float passSpeed = Math.Min(2.3f, Math.Max(1.6f, dist * 0.08f)) * passer.TeamShotMultiplier;
                 ball.Kick(dx / dist, dy / dist, passSpeed);
+
+                // Ultimo jugador que toco el balon: decide si un balon que sale
+                // por la linea de fondo es CORNER o SAQUE DE ARCO.
+                ball.LastKicker = passer;
 
                 ball.PassTarget = bestTeammate;
                 bestTeammate.IsTargetOfPass = true;
@@ -713,6 +722,8 @@ namespace PES2017_CMD
 
                 ball.Kick(dx / dist, dy / dist, 2.35f * passer.TeamShotMultiplier);
 
+                ball.LastKicker = passer;
+
                 ball.PassTarget = bestTeammate;
                 bestTeammate.IsTargetOfPass = true;
                 passer.HasBall = false;
@@ -758,6 +769,7 @@ namespace PES2017_CMD
                         float clearDy = (ball.Y < 20f) ? 0.30f : -0.30f;
 
                         ball.Kick(clearDx, clearDy, Math.Max(1.8f, power) * kicker.TeamShotMultiplier);
+                        ball.LastKicker = kicker;
                         ball.Spin = 0f;
                         kicker.KickCooldown = 15;
                         kicker.HasBall = false;
@@ -786,6 +798,8 @@ namespace PES2017_CMD
                     }
 
                     ball.Kick(shootDx, shootDy, power);
+
+                    ball.LastKicker = kicker;
 
                     // Efecto: el golpe se pega con el lateral del pie segun la
                     // direccion lateral del jugador, asi que el disparo curva.
@@ -836,6 +850,8 @@ namespace PES2017_CMD
 
                 float crossSpeed = Math.Min(2.8f, Math.Max(2.0f, dist * 0.075f)) * crosser.TeamShotMultiplier;
                 ball.Kick(dx / dist, dy / dist, crossSpeed);
+
+                ball.LastKicker = crosser;
 
                 ball.PassTarget = targetTeammate;
                 targetTeammate.IsTargetOfPass = true;
@@ -971,10 +987,18 @@ namespace PES2017_CMD
                 }
 
                 CheckAutoCursorSwitch();
+                UpdateAutoSwitch();
                 CheckMatchBoundaries();
             }
             else
             {
+                // Fuera del juego activo (celebracion de gol, saque de banda,
+                // saque de arco) el balon se mueve o se teletransporta, asi que
+                // NADIE debe mantener la bandera de posesion: si se conserva,
+                // el "poseedor" queda a celdas del balon y la IA cree que su
+                // equipo lo tiene cuando en realidad esta en la red.
+                ClearBallOwnership();
+
                 bannerTimer--;
 
                 if (state == MatchState.GoalCelebration)
@@ -990,6 +1014,10 @@ namespace PES2017_CMD
                 else if (state == MatchState.GoalKickReset)
                 {
                     if (bannerTimer <= 0) ResetToGoalKick();
+                }
+                else if (state == MatchState.CornerReset)
+                {
+                    if (bannerTimer <= 0) ResetToCorner();
                 }
             }
         }
@@ -1183,12 +1211,39 @@ namespace PES2017_CMD
                 int side;
                 if (field.CheckGoalLineOut(ball.X, ball.Y, out side))
                 {
-                    state = MatchState.GoalKickReset;
-                    bannerTitle = "[ SAQUE DE ARCO ]";
-                    bannerSubtitle = "El balón salió por la línea de fondo";
-                    bannerTimer = 45;
-                    restartGoalSide = side;
-                    PlaySound(1000, 100);
+                    // ------------------------------------------------------------------
+                    // CORNER vs SAQUE DE ARCO
+                    // side 1 = linea de fondo izquierda (la defiende el equipo azul, id 1)
+                    // side 2 = linea de fondo derecha  (la defiende el equipo rojo, id 2)
+                    //
+                    // Regla real: si el balon lo mando fuera un jugador del equipo
+                    // que DEFIENDE esa linea, es CORNER para el rival. Si lo mando
+                    // el atacante (o salio sin que nadie lo tocara) es SAQUE DE ARCO.
+                    // ------------------------------------------------------------------
+                    int defendingTeamId = side;
+                    int lastTeamId = (ball.LastKicker != null) ? ball.LastKicker.TeamId : 0;
+
+                    if (lastTeamId == defendingTeamId)
+                    {
+                        state = MatchState.CornerReset;
+                        restartCornerSide = side;
+                        restartCornerTeam = (side == 1) ? 2 : 1;
+                        restartCornerTop = (ball.Y < 20f);
+
+                        bannerTitle = "[ SAQUE DE ESQUINA ]";
+                        bannerSubtitle = (restartCornerTeam == 1) ? currentHomeTeam.Name : currentAwayTeam.Name;
+                        bannerTimer = 45;
+                        PlaySound(1000, 100);
+                    }
+                    else
+                    {
+                        state = MatchState.GoalKickReset;
+                        bannerTitle = "[ SAQUE DE ARCO ]";
+                        bannerSubtitle = "El balón salió por la línea de fondo";
+                        bannerTimer = 45;
+                        restartGoalSide = side;
+                        PlaySound(1000, 100);
+                    }
                 }
             }
         }
@@ -1238,6 +1293,80 @@ namespace PES2017_CMD
             }
             UpdateControlledFlag();
             state = MatchState.Playing;
+        }
+
+        /// <summary>
+        /// Saca de esquina: el balon va al banderin, el ejecutor se coloca a su
+        /// lado (dentro del campo y a distancia de control) y, si la esquina es
+        /// del equipo del usuario, ese ejecutor pasa a ser el jugador controlado.
+        /// Si es del rival, la IA lo recoge y sigue jugando sola.
+        /// </summary>
+        private void ResetToCorner()
+        {
+            float cornerX = (restartCornerSide == 1) ? 11.0f : 109.0f;
+            float cornerY = restartCornerTop ? 5.0f : 35.0f;
+
+            ball.Reset(cornerX, cornerY);
+
+            Player taker = FindCornerTaker(restartCornerTeam, cornerX, cornerY);
+            if (taker != null)
+            {
+                // Desplazamiento sobre todo horizontal: la distancia visual
+                // pesa 1.8x en Y, asi que un desplazamiento vertical grande
+                // dejaria al ejecutor fuera del radio de control (1.9).
+                taker.X = cornerX + ((restartCornerSide == 1) ? 1.5f : -1.5f);
+                taker.Y = cornerY + (restartCornerTop ? 0.4f : -0.4f);
+                taker.DirX = 0f;
+                taker.DirY = 0f;
+                taker.KickCooldown = 0;
+                taker.ClampToBounds();
+
+                if (restartCornerTeam == 1)
+                {
+                    for (int i = 0; i < blueTeam.Length; i++)
+                    {
+                        if (blueTeam[i] == taker)
+                        {
+                            controlledIndex = i;
+                            break;
+                        }
+                    }
+                    UpdateControlledFlag();
+                }
+            }
+
+            ClearBallOwnership();
+            ball.IsControlled = false;
+            shotChargePower = 0f;
+            isChargingShot = false;
+            state = MatchState.Playing;
+        }
+
+        /// <summary>
+        /// Jugador de campo mas cercano a la esquina. Nunca el portero.
+        /// </summary>
+        private Player FindCornerTaker(int teamId, float x, float y)
+        {
+            Player[] team = (teamId == 1) ? blueTeam : redTeam;
+            Player best = null;
+            float bestDist = float.MaxValue;
+
+            for (int i = 0; i < team.Length; i++)
+            {
+                if (team[i].Role == PlayerRole.Goalkeeper) continue;
+
+                float dx = team[i].X - x;
+                float dy = (team[i].Y - y) * 1.8f;
+                float d = (float)Math.Sqrt(dx * dx + dy * dy);
+
+                if (d < bestDist)
+                {
+                    bestDist = d;
+                    best = team[i];
+                }
+            }
+
+            return best;
         }
 
         private void RenderFrame()
@@ -1586,6 +1715,24 @@ namespace PES2017_CMD
 
         public void Present()
         {
+            // Render diferencial ANSI: una sola escritura al terminal por frame.
+            // Si la consola no soporta ANSI (Windows antiguo), se usa el clasico.
+            if (!Terminal.SupportsAnsi)
+            {
+                PresentLegacy();
+                return;
+            }
+
+            Terminal.Present(currentChars, currentFg, currentBg,
+                             prevChars, prevFg, prevBg, Width, Height);
+        }
+
+        /// <summary>
+        /// Render de respaldo con la API de Console (consolas de Windows sin
+        /// soporte de secuencias VT). Mismo diff, pero sin colores de 256.
+        /// </summary>
+        private void PresentLegacy()
+        {
             for (int y = 0; y < Height; y++)
             {
                 int x = 0;
@@ -1595,40 +1742,39 @@ namespace PES2017_CMD
                                  currentFg[x, y] != prevFg[x, y] ||
                                  currentBg[x, y] != prevBg[x, y]);
 
-                    if (diff)
-                    {
-                        int startX = x;
-                        ConsoleColor fg = currentFg[x, y];
-                        ConsoleColor bg = currentBg[x, y];
-                        StringBuilder sb = new StringBuilder();
-
-                        while (x < Width &&
-                               (currentChars[x, y] != prevChars[x, y] ||
-                                currentFg[x, y] != prevFg[x, y] ||
-                                currentBg[x, y] != prevBg[x, y]) &&
-                               currentFg[x, y] == fg &&
-                               currentBg[x, y] == bg)
-                        {
-                            sb.Append(currentChars[x, y]);
-                            prevChars[x, y] = currentChars[x, y];
-                            prevFg[x, y] = currentFg[x, y];
-                            prevBg[x, y] = currentBg[x, y];
-                            x++;
-                        }
-
-                        try
-                        {
-                            Console.SetCursorPosition(startX, y);
-                            Console.ForegroundColor = fg;
-                            Console.BackgroundColor = bg;
-                            Console.Write(sb.ToString());
-                        }
-                        catch { }
-                    }
-                    else
+                    if (!diff)
                     {
                         x++;
+                        continue;
                     }
+
+                    int startX = x;
+                    ConsoleColor fg = Palette.ToConsoleColor(currentFg[x, y]);
+                    ConsoleColor bg = Palette.ToConsoleColor(currentBg[x, y]);
+                    StringBuilder sb = new StringBuilder();
+
+                    while (x < Width &&
+                           (currentChars[x, y] != prevChars[x, y] ||
+                            currentFg[x, y] != prevFg[x, y] ||
+                            currentBg[x, y] != prevBg[x, y]) &&
+                           Palette.ToConsoleColor(currentFg[x, y]) == fg &&
+                           Palette.ToConsoleColor(currentBg[x, y]) == bg)
+                    {
+                        sb.Append(currentChars[x, y]);
+                        prevChars[x, y] = currentChars[x, y];
+                        prevFg[x, y] = currentFg[x, y];
+                        prevBg[x, y] = currentBg[x, y];
+                        x++;
+                    }
+
+                    try
+                    {
+                        Console.SetCursorPosition(startX, y);
+                        Console.ForegroundColor = fg;
+                        Console.BackgroundColor = bg;
+                        Console.Write(sb.ToString());
+                    }
+                    catch { }
                 }
             }
         }
@@ -1674,7 +1820,7 @@ namespace PES2017_CMD
             sb.AppendLine(string.Format("  - Dimensiones de Búfer: {0}x{1} celdas de texto", Width, Height));
             sb.AppendLine(string.Format("  - Matriz BackBuffer: currentChars[{0},{1}], currentFg, currentBg inicializados", Width, Height));
             sb.AppendLine(string.Format("  - Matriz FrontBuffer: prevChars[{0},{1}] inicializada", Width, Height));
-            sb.AppendLine("  - Anti-Flicker: Renderizado diferencial celda a celda con SetCursorPosition");
+            sb.AppendLine("  - Anti-Flicker: Renderizado diferencial ANSI (256 colores, una escritura por frame)");
             sb.AppendLine("  -> RESULTADO: [OK] Búferes validados");
             passedTests++;
             sb.AppendLine();

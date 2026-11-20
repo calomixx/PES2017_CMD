@@ -171,8 +171,19 @@ namespace PES2017_CMD
         public int SaveMessageTimer { get; set; }
 
         public AIController()
+            : this(0)
         {
-            rand = new Random();
+        }
+
+        /// <summary>
+        /// Crea el controlador con una semilla fija. Con seed = 0 el
+        /// comportamiento es aleatorio (partida normal); con otra semilla el
+        /// partido es reproducible, util para depurar y para las pruebas
+        /// automaticas de regresion.
+        /// </summary>
+        public AIController(int seed)
+        {
+            rand = (seed == 0) ? new Random() : new Random(seed);
             frameCount = 0;
             gkSaveCooldownBlue = 0;
             gkSaveCooldownRed = 0;
@@ -683,6 +694,7 @@ namespace PES2017_CMD
                             float power = 2.45f * rp.TeamShotMultiplier;
 
                             ball.Kick(shootDx, shootDy, power);
+                            ball.LastKicker = rp;
 
                             // Efecto: la IA tambien busca el gol con curva, y no
                             // siempre con el pie plano.
@@ -714,6 +726,7 @@ namespace PES2017_CMD
                                 if (pdist > 0.001f)
                                 {
                                     ball.Kick(pdx / pdist, pdy / pdist, 2.10f * rp.TeamShotMultiplier);
+                                    ball.LastKicker = rp;
                                     rp.HasBall = false;
                                     ball.IsControlled = false;
                                     rp.KickCooldown = 22;
@@ -866,6 +879,7 @@ namespace PES2017_CMD
                         if (distToBall <= 2.2f && teammate.KickCooldown <= 0)
                         {
                             ball.Kick(1.0f, (teammate.Y > 20f ? -0.3f : 0.3f), 2.15f);
+                            ball.LastKicker = teammate;
                             teammate.KickCooldown = 20;
                         }
                     }
@@ -1044,6 +1058,7 @@ namespace PES2017_CMD
 
                     float clearDirX = isBlueGk ? 1.0f : -1.0f;
                     ball.Kick(clearDirX, (rand.Next(2) == 0 ? 0.35f : -0.35f), 2.10f);
+                    ball.LastKicker = gk;
 
                     SaveMessage = isBlueGk ? "¡TER STEGEN SE LANZA A LOS PIES Y SALVA EL MANO A MANO!"
                                            : "¡KEYLOR NAVAS SALE RÁPIDO Y DESBARATA EL MANO A MANO!";
@@ -1147,6 +1162,7 @@ namespace PES2017_CMD
 
                     float clearDirX = isBlueGk ? 1.0f : -1.0f;
                     ball.Kick(clearDirX, (rand.Next(2) == 0 ? 0.25f : -0.25f), 2.2f);
+                    ball.LastKicker = gk;
 
                     SaveMessage = isBlueGk ? "¡TER STEGEN SE HACE CON EL BALÓN SIN DAR REBOTE!"
                                            : "¡KEYLOR NAVAS ATRAPA EL DISPARO LEJANO!";

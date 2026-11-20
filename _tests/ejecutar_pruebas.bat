@@ -6,7 +6,8 @@ REM  NO toca PES2017.exe (se genera TestHarness.exe).
 REM ============================================================================
 chcp 65001 >nul
 title PES 2017 CMD - Suite de Pruebas
-cd /d "%~dp0"
+REM El .bat vive en _tests\, pero el codigo esta un nivel arriba.
+cd /d "%~dp0.."
 
 echo ========================================================
 echo   PES 2017 CMD - SUITE DE PRUEBAS REGRESION
@@ -24,7 +25,7 @@ if not exist "%CSC%" (
 echo [1/2] Compilando el motor + harness...
 %CSC% /nologo /out:_tests\TestHarness.exe ^
     AIController.cs Ball.cs Difficulty.cs Field.cs GameEngine.cs ^
-    PenaltyShootout.cs Player.cs TeamData.cs ^
+    PenaltyShootout.cs Player.cs TeamData.cs Terminal.cs ^
     _tests\TestHarness.cs
 
 if errorlevel 1 (
